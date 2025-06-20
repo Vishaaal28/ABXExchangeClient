@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using System.IO;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Threading;
 
 namespace ABXExchangeClient
 {
@@ -107,21 +108,43 @@ namespace ABXExchangeClient
 			using (var client = new TcpClient(ServerHost, ServerPort))
 			using (var stream = client.GetStream())
 			{
-				// Send "Stream All Packets" request (callType = 1)
-				byte[] request = new byte[] { 1 };
+				Console.WriteLine("[DEBUG] Sending request...");
+				byte[] request = new byte[] { 1 }; // CallType = 1 (Stream All)
 				stream.Write(request, 0, request.Length);
 
-				// Read all packets until connection closes
 				byte[] buffer = new byte[PacketSize];
 				int bytesRead;
 
+				// Wait for data with a 5-second timeout
+				DateTime startTime = DateTime.Now;
+				while (!stream.DataAvailable && (DateTime.Now - startTime).TotalSeconds < 5)
+				{
+					Thread.Sleep(100); // Avoid CPU spin
+				}
+
+				if (!stream.DataAvailable)
+				{
+					Console.WriteLine("[ERROR] No data from server after 5 seconds!");
+					return packets; // Returns empty list
+				}
+
+				// Read all available data
 				while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)
 				{
+					Console.WriteLine($"[DEBUG] Received {bytesRead} bytes: {BitConverter.ToString(buffer, 0, bytesRead)}");
+
 					if (bytesRead == PacketSize)
 					{
-						var packet = ParsePacket(buffer);
-						packets.Add(packet);
-						Console.WriteLine($"Received packet #{packet.PacketSequence}");
+						try
+						{
+							var packet = ParsePacket(buffer);
+							packets.Add(packet);
+							Console.WriteLine($"Parsed packet #{packet.PacketSequence}");
+						}
+						catch (Exception ex)
+						{
+							Console.WriteLine($"[ERROR] Failed to parse packet: {ex.Message}");
+						}
 					}
 				}
 			}
@@ -153,21 +176,17 @@ namespace ABXExchangeClient
 
 		private static TickerData ParsePacket(byte[] data)
 		{
-			if (data == null || data.Length < PacketSize)
-			{
-				throw new ArgumentException("Invalid packet data");
-			}
+			if (data.Length < PacketSize)
+				throw new ArgumentException("Packet too small");
 
-			// Note: All fields are Big Endian
 			return new TickerData
 			{
-				Symbol = Encoding.ASCII.GetString(data, 0, 4),
-				BuySellIndicator = (char)data[4],
-				Quantity = BitConverter.ToInt32(ConvertEndian(data, 5, 4),0),
-				Price = BitConverter.ToInt32(ConvertEndian(data, 9, 4),0),
-				PacketSequence = BitConverter.ToInt32(ConvertEndian(data, 13, 4),0)
-
-				};
+				Symbol = Encoding.ASCII.GetString(data, 0, 4), // 4-byte ASCII
+				BuySellIndicator = (char)data[4], // 1-byte ASCII char
+				Quantity = BitConverter.ToInt32(ConvertEndian(data, 5, 4), 0), // Big Endian
+				Price = BitConverter.ToInt32(ConvertEndian(data, 9, 4), 0), // Big Endian
+				PacketSequence = BitConverter.ToInt32(ConvertEndian(data, 13, 4), 0) // Big Endian
+			};
 		}
 
 		private static byte[] ConvertEndian(byte[] source, int offset, int count)
